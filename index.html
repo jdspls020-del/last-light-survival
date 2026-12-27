@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Last Light: Zombie Survival</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#1b2130;color:#efe6d2;font:16px system-ui,sans-serif;text-align:center}
+h1{font:700 2rem Georgia,serif;margin:12px}
+canvas{width:100%;max-width:720px;background:#2c3548;touch-action:none;border:2px solid #f2b84b}
+button{margin:4px;padding:10px 14px;background:#f2b84b;color:#1b2130;border:0;border-radius:4px;font-weight:700}
+#menu button{display:block;width:90%;max-width:420px;margin:8px auto;text-align:left}
+#hud{min-height:24px}
+</style>
+</head>
+<body>
+<h1>Last Light</h1>
+<div id="menu"><p>Choose a survivor. Stay alive for 3 minutes.</p></div>
+<div id="game" hidden>
+  <div id="hud"></div>
+  <canvas id="c" width="720" height="480"></canvas>
+  <div>
+    <button id="med">Craft medkit (Q)</button>
+    <button id="trap">Set trap (E)</button>
+    <button onclick="location.reload()">Restart</button>
+  </div>
+  <p>Move with WASD, arrow keys, or drag. Attacks are automatic. Grab green scrap.</p>
+</div>
+<script>
+// strength: health and damage. intellect: better medkits and traps.
+const HEROES = [
+  {name:"Brakka, quarry worker", str:9, int:3, speed:2.4, color:"#e07a5f"},
+  {name:"Dr. Ines Vale, epidemiologist", str:3, int:10, speed:2.6, color:"#81b7e8"},
+  {name:"Juno Park, courier", str:5, int:6, speed:3.4, color:"#f2b84b"},
+  {name:"Tomas Reyes, mechanic", str:7, int:7, speed:2.5, color:"#b59be0"}
+];
+const $ = id => document.getElementById(id);
+const cv = $("c"), x = cv.getContext("2d");
+const keys = {};
+let p, zombies, items, traps, time, scrap, kills, over, drag, last, acc;
+
+HEROES.forEach(h => {
+  const b = document.createElement("button");
+  b.textContent = `${h.name} | Strength ${h.str} | Intellect ${h.int}`;
+  b.onclick = () => start(h);
+  $("menu").appendChild(b);
+});
+
+function start(h){
+  const max = 70 + h.str * 10;
+  p = {...h, x:360, y:240, hp:max, max, cd:0};
+  zombies = []; items = []; traps = [];
+  time = 0; scrap = 3; kills = 0; over = false; acc = 0;
+  last = performance.now();
+  $("menu").hidden = true; $("game").hidden = false;
+  requestAnimationFrame(loop);
+}
+
+function spawn(){
+  const side = Math.random() * 4 | 0;
+  const z = {x:Math.random()*720, y:Math.random()*480, hp:30 + time/4, speed:0.8 + time/200 + Math.random()*0.4};
+  if(side === 0) z.x = -10;
+  if(side === 1) z.x = 730;
+  if(side === 2) z.y = -10;
+  if(side === 3) z.y = 490;
+  zombies.push(z);
+}
+
+const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+
+function update(){ // runs 60 times per second
+  time += 1/60;
+  if(Math.random() < 0.015 + time/5000) spawn();
+  if(Math.random() < 0.006 && items.length < 6)
+    items.push({x:30+Math.random()*660, y:30+Math.random()*420});
+
+  let dx = (keys.d||keys.arrowright?1:0) - (keys.a||keys.arrowleft?1:0);
+  let dy = (keys.s||keys.arrowdown?1:0) - (keys.w||keys.arrowup?1:0);
+  if(drag && dist(drag,p) > 8){ dx = drag.x-p.x; dy = drag.y-p.y; }
+  const len = Math.hypot(dx,dy);
+  if(len){
+    p.x = Math.max(10, Math.min(710, p.x + dx/len*p.speed));
+    p.y = Math.max(10, Math.min(470, p.y + dy/len*p.speed));
+  }
+
+  if(p.cd > 0) p.cd--;
+  const near = zombies.filter(z => dist(z,p) < 55).sort((a,b) => dist(a,p)-dist(b,p))[0];
+  if(near && p.cd === 0){ near.hp -= 8 + p.str*3; p.cd = 24; p.hit = near; }
+
+  zombies.forEach(z => {
+    const d = dist(z,p) || 1;
+    z.x += (p.x-z.x)/d*z.speed;
+    z.y += (p.y-z.y)/d*z.speed;
+    if(d < 20) p.hp -= 0.3;
+    traps.forEach(t => { if(t.life > 0 && dist(z,t) < 18){ z.hp -= 20 + p.int*8; t.life--; } });
+  });
+  kills += zombies.filter(z => z.hp <= 0).length;
+  zombies = zombies.filter(z => z.hp > 0);
+  traps = traps.filter(t => t.life > 0);
+  items = items.filter(i => { if(dist(i,p) < 18){ scrap++; return false; } return true; });
+
+  if(p.hp <= 0) over = "You were overrun";
+  else if(time >= 180) over = "Dawn. You survived!";
+}
+
+function medkit(){
+  if(over || scrap < 3) return;
+  scrap -= 3;
+  p.hp = Math.min(p.max, p.hp + 15 + p.int*5);
+}
+function setTrap(){
+  if(over || scrap < 2) return;
+  scrap -= 2;
+  traps.push({x:p.x, y:p.y, life:2 + (p.int/3|0)});
+}
+
+function circle(o,r,color){
+  x.fillStyle = color; x.beginPath(); x.arc(o.x,o.y,r,0,7); x.fill();
+}
+function draw(){
+  x.clearRect(0,0,720,480);
+  items.forEach(i => circle(i,6,"#7bd88f"));
+  traps.forEach(t => circle(t,12,"#8a93a8"));
+  zombies.forEach(z => circle(z,10,"#6f8f4e"));
+  circle(p,12,p.color);
+  if(p.hit && p.cd > 16){
+    x.strokeStyle = "#fff"; x.lineWidth = 3; x.beginPath();
+    x.moveTo(p.x,p.y); x.lineTo(p.hit.x,p.hit.y); x.stroke();
+  }
+  $("hud").textContent = `Health ${Math.max(0,p.hp|0)}/${p.max}   Scrap ${scrap}   Kills ${kills}   Time ${time|0}/180`;
+  if(over){
+    x.fillStyle = "#000b"; x.fillRect(0,0,720,480);
+    x.fillStyle = "#efe6d2"; x.textAlign = "center"; x.font = "36px Georgia";
+    x.fillText(over,360,240);
+  }
+}
+
+function loop(now){
+  acc += Math.min(now - last, 100); last = now;
+  while(acc >= 1000/60){ if(!over) update(); acc -= 1000/60; }
+  draw();
+  if(!over) requestAnimationFrame(loop);
+}
+
+addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if(k.startsWith("arrow")) e.preventDefault();
+  keys[k] = true;
+  if(p && !e.repeat){ if(k === "q") medkit(); if(k === "e") setTrap(); }
+});
+addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+const point = e => {
+  const r = cv.getBoundingClientRect();
+  return {x:(e.clientX-r.left)*720/r.width, y:(e.clientY-r.top)*480/r.height};
+};
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); drag = point(e); };
+cv.onpointermove = e => { if(drag) drag = point(e); };
+cv.onpointerup = cv.onpointercancel = () => drag = null;
+$("med").onclick = medkit;
+$("trap").onclick = setTrap;
+</script>
+</body>
+</html>
